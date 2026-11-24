@@ -23,7 +23,7 @@ CONFIG_SCHEMA = (
             cv.Required(CONF_BUSY_PIN): pins.gpio_input_pin_schema,
             cv.Optional(CONF_ENABLE_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_FULL_UPDATE_EVERY, default=10): cv.uint32_t,
-            cv.Optional(CONF_GHOST_CLEAR_INTERVAL, default="30min"): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_GHOST_CLEAR_INTERVAL, default="30min"): cv.positive_time_period_milliseconds,  # 0 = off
         }
     )
     .extend(cv.COMPONENT_SCHEMA)

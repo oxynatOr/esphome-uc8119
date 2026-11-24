@@ -78,7 +78,7 @@ class UC8119 : public Component, public i2c::I2CDevice {
   void request_ghost_clear() { this->ghost_clear_requested_ = true; }
 
   /// Check if framebuffer differs from what's on the display
-  bool is_dirty() const;
+  bool is_dirty() const;  // framebuffer differs from the panel, or the last refresh failed
 
   /// Check if the driver has been initialized
   bool is_ready() const { return this->initialized_; }
@@ -110,6 +110,9 @@ class UC8119 : public Component, public i2c::I2CDevice {
   uint8_t committed_fb_[FB_DATA_SIZE]{};
   bool initialized_{false};
   bool has_old_fb_{false};  // True if old FB restored from RTC memory
+  bool powered_{false};     // True while the panel supply is on (after power_on(), before power_off())
+  bool bus_error_{false};   // Set when an I2C write failed during the current sequence
+  bool redraw_pending_{false};  // Last refresh failed: redraw on next commit() even if not dirty
 
   uint32_t update_count_{0};
   uint32_t last_ghost_clear_ms_{0};
@@ -117,10 +120,11 @@ class UC8119 : public Component, public i2c::I2CDevice {
 
   // Low-level
   void hardware_reset_();
-  void wait_busy_(uint32_t timeout_ms = 5000);
-  void write_register_(uint8_t reg);
-  void write_register_(uint8_t reg, uint8_t value);
-  void write_register_(uint8_t reg, const uint8_t *data, uint8_t len);
+  void wait_busy_(uint32_t timeout_ms = 5000);  // waits for BUSY_N to go HIGH (ready)
+  bool write_register_(uint8_t reg);
+  bool write_register_(uint8_t reg, uint8_t value);
+  bool write_register_(uint8_t reg, const uint8_t *data, uint8_t len);
+  void note_bus_(bool ok);
 
   // Protocol sequences
   void send_config_preamble_();
