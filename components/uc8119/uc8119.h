@@ -36,9 +36,11 @@ static const uint8_t LUT_SIZE     = 15;
 
 class UC8119 : public Component, public i2c::I2CDevice {
  public:
+  UC8119() { this->clear(); }  // all segments OFF until something is drawn
+
   void setup() override;
   void dump_config() override;
-  float get_setup_priority() const override { return setup_priority::LATE; }
+  float get_setup_priority() const override { return setup_priority::HARDWARE; }  // ready before on_boot (600)
 
   // Config
   void set_reset_pin(GPIOPin *pin) { this->reset_pin_ = pin; }
@@ -68,17 +70,18 @@ class UC8119 : public Component, public i2c::I2CDevice {
   // ─── Refresh control ──────────────────────────────────────────
 
   /// Immediate refresh: full (with ghost clearing) or partial
-  void refresh(bool full = false);
+  /// Returns false if the display is off / not initialized, or the refresh failed
+  bool refresh(bool full = false);
 
   /// Smart commit: only refreshes if framebuffer changed, handles ghost clear timing
-  /// Returns true if a refresh was performed
+  /// Returns true if a refresh was performed successfully
   bool commit();
 
   /// Force ghost clear on next commit
   void request_ghost_clear() { this->ghost_clear_requested_ = true; }
 
   /// Check if framebuffer differs from what's on the display
-  bool is_dirty() const;
+  bool is_dirty() const;  // framebuffer differs from the panel, or the last refresh failed
 
   /// Check if the driver has been initialized
   bool is_ready() const { return this->initialized_; }
@@ -110,6 +113,9 @@ class UC8119 : public Component, public i2c::I2CDevice {
   uint8_t committed_fb_[FB_DATA_SIZE]{};
   bool initialized_{false};
   bool has_old_fb_{false};  // True if old FB restored from RTC memory
+  bool powered_{false};     // True while the panel supply is on (after power_on(), before power_off())
+  bool io_error_{false};    // I2C write failed or BUSY timed out during the current sequence
+  bool redraw_pending_{false};  // Last refresh failed: redraw on next commit() even if not dirty
 
   uint32_t update_count_{0};
   uint32_t last_ghost_clear_ms_{0};
@@ -117,19 +123,20 @@ class UC8119 : public Component, public i2c::I2CDevice {
 
   // Low-level
   void hardware_reset_();
-  void wait_busy_(uint32_t timeout_ms = 5000);
-  void write_register_(uint8_t reg);
-  void write_register_(uint8_t reg, uint8_t value);
-  void write_register_(uint8_t reg, const uint8_t *data, uint8_t len);
+  void wait_busy_(uint32_t timeout_ms = 5000);  // waits for BUSY_N to go HIGH (ready), skipped after an error
+  bool write_register_(uint8_t reg);
+  bool write_register_(uint8_t reg, uint8_t value);
+  bool write_register_(uint8_t reg, const uint8_t *data, uint8_t len);
+  void note_bus_(bool ok);
 
   // Protocol sequences
+  bool run_refresh_(bool full);  // runs a sequence and records the result
   void send_config_preamble_();
   void send_clear_luts_();
   void send_normal_luts_();
   void send_framebuffer_with_terminator_(uint8_t reg, const uint8_t *fb);
   void do_full_refresh_();
   void do_partial_refresh_();
-  void do_partial_refresh_with_old_fb_(const uint8_t *old_fb);
   void pof_cmd_();
 
   // RTC memory

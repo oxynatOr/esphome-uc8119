@@ -26,6 +26,35 @@
 <br />
 <h1 align="center">UC8119 display driver<sup>WIP</sup></h1>
 
+## Usage
+
+```yaml
+external_components:
+  - source: github://oxynatOr/esphome-uc8119@main   # pin to a tag or commit for reproducible builds
+    components: [uc8119]
+
+i2c:
+  sda: GPIO1
+  scl: GPIO3
+
+uc8119:
+  id: epd
+  address: 0x50
+  reset_pin: GPIO7
+  busy_pin: GPIO6          # BUSY_N, LOW = busy
+  enable_pin: GPIO10       # optional display power gate
+  ghost_clear_interval: 8h # 0 disables the time-based ghost clear
+  full_update_every: 360   # 0 disables the count-based ghost clear
+```
+
+Notes:
+
+- The driver talks I2C only. A failed I2C write or a BUSY timeout is logged, the component shows a warning, and `commit()` / `refresh()` return `false`. The next call to either one retries with a full refresh.
+- The framebuffer is kept across deep sleep only if `power_off()` or `deep_sleep_cmd()` ran before sleeping. After a failed refresh, or after a software reset (OTA, watchdog, restart), the content of the panel is unknown, so the first update is a full refresh.
+- After `power_off()` `commit()` and `refresh()` do nothing until `power_on()` (or a reboot).
+- The driver is set up before `on_boot` runs at its default priority, so `on_boot` lambdas can draw and `commit()`.
+- A refresh blocks the main loop (about 0.9 s partial, 3.6 s full).
+
 ## UC8119 Register Map
 
 Reverse-engineered from I2C logic analyzer captures using Sigrok. All transactions to address 0x50 are **write-only**; no read transactions were observed in the original firmware.
@@ -37,6 +66,7 @@ Reverse-engineered from I2C logic analyzer captures using Sigrok. All transactio
 | 0x02 | POF | 1 | Power OFF (0x03) |
 | 0x03 | PFS | 1 | Mode select: 0x00=Clear, 0x06=Normal |
 | 0x04 | PON | 0 | Power ON (command only, no data) |
+| 0x07 | DSLP | 1 | Deep sleep (check code 0xA5, wake by hardware reset only) |
 | 0x12 | DRF | 0 | Display Refresh trigger |
 | 0x15 | VCOM | 3 | VCOM timing (0x00, 0x87, 0x00) |
 | 0x18 | FB | 17+1 | Framebuffer (17 data bytes + 0x80 terminator) |
@@ -82,16 +112,20 @@ Used during initial power-up. Clears the display to a known state.
 PON → wait_busy → PSR(0x0F) → PWR(0x46,0x46) → PLL(0x07)
 → PFS(0x00)                    ← Clear mode
 → LUTC(clear) → LUTWB(clear) → LUTBD(clear)   ← 3 LUTs only
-→ FB(0x00..0x00, 0x80)        ← All segments ON
+→ FB(0x00..0x00, 0x80)        ← All segments ON (as captured from the stock firmware)
 → DRF → wait_busy(~1870ms)
 → POF(0x03) → wait_busy
 ```
 
-### Type B: Full Refresh (~874ms × 2)
+> **Open point:** the driver currently sends `0xFF` (all segments OFF) in this phase, not `0x00` as captured. Both work on the Shelly H&T Gen3 so far; the stock-capture variant has not been compared on hardware.
 
-Two-phase refresh: white flash followed by content. Reduces ghosting.
+### Type B: Full Refresh (~1870ms + 874ms × 2)
+
+This driver runs the Type A clear first, then a white flash, then the content. Reduces ghosting.
 
 ```
+Phase 0: Type A clear sequence (see above)
+
 Phase 1 (white flash):
   PON → config → PFS(0x06) → VCOM(0x00,0x87,0x00)
   → 5 LUTs (LUTC, LUTWB, LUTBB, LUT3, LUTBD)
@@ -216,7 +250,7 @@ Logic Analyzer Channels:
   D3 = SDA (GPIO1)
   D7 = BUSY_N (GPIO6)
   D2 = RESET_N (GPIO7)
-  D4 = ENABLE_N (GPI10)
+  D4 = ENABLE_N (GPIO10)
 
 Decode: sigrok-cli -P i2c:scl=D1:sda=D3
 ```
@@ -231,6 +265,7 @@ During RESET and deep sleep, the BUSY pin becomes high-impedance.
 <!-- LICENSE -->
 ## License
 
+MIT, see [LICENSE](LICENSE).
 
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
