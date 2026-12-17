@@ -49,9 +49,11 @@ uc8119:
 
 Notes:
 
-- The driver talks I2C only. A failed I2C write is logged and the next `commit()` retries it (component shows a warning).
-- The framebuffer is kept across deep sleep only if `power_off()` or `deep_sleep_cmd()` ran before sleeping. After a software reset (OTA, watchdog, restart) the content of the panel is unknown, so the first update is a full refresh.
-- After `power_off()` `commit()` does nothing until `power_on()` (or a reboot).
+- The driver talks I2C only. A failed I2C write or a BUSY timeout is logged, the component shows a warning, and `commit()` / `refresh()` return `false`. The next call to either one retries with a full refresh.
+- The framebuffer is kept across deep sleep only if `power_off()` or `deep_sleep_cmd()` ran before sleeping. After a failed refresh, or after a software reset (OTA, watchdog, restart), the content of the panel is unknown, so the first update is a full refresh.
+- After `power_off()` `commit()` and `refresh()` do nothing until `power_on()` (or a reboot).
+- The driver is set up before `on_boot` runs at its default priority, so `on_boot` lambdas can draw and `commit()`.
+- A refresh blocks the main loop (about 0.9 s partial, 3.6 s full).
 
 ## UC8119 Register Map
 

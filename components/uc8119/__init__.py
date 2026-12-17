@@ -12,6 +12,13 @@ CONF_ENABLE_PIN = "enable_pin"
 CONF_GHOST_CLEAR_INTERVAL = "ghost_clear_interval"
 CONF_FULL_UPDATE_EVERY = "full_update_every"
 
+def _ghost_clear_interval(value):
+    # A plain 0 (= off) has no time unit, which the time validator rejects
+    if value in (0, "0"):
+        value = "0s"
+    return cv.positive_time_period_milliseconds(value)
+
+
 uc8119_ns = cg.esphome_ns.namespace("uc8119")
 UC8119 = uc8119_ns.class_("UC8119", cg.Component, i2c.I2CDevice)
 
@@ -23,7 +30,7 @@ CONFIG_SCHEMA = (
             cv.Required(CONF_BUSY_PIN): pins.gpio_input_pin_schema,
             cv.Optional(CONF_ENABLE_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_FULL_UPDATE_EVERY, default=10): cv.uint32_t,
-            cv.Optional(CONF_GHOST_CLEAR_INTERVAL, default="30min"): cv.positive_time_period_milliseconds,  # 0 = off
+            cv.Optional(CONF_GHOST_CLEAR_INTERVAL, default="30min"): _ghost_clear_interval,  # 0 = off
         }
     )
     .extend(cv.COMPONENT_SCHEMA)

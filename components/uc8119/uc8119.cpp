@@ -32,7 +32,7 @@ static const uint8_t LUT_NORM_BD[]    = {0x68,0xA8,0x01,0x81,0x00,0x01,0x81,0x00
 // ── I2C ─────────────────────────────────────────────────────────
 
 void UC8119::note_bus_(bool ok) {
-  if (!ok) this->bus_error_ = true;
+  if (!ok) this->io_error_ = true;
 }
 bool UC8119::write_register_(uint8_t reg) {
   bool ok = this->write(&reg, 1) == i2c::ERROR_OK;
@@ -59,6 +59,8 @@ void UC8119::hardware_reset_() {
 }
 
 void UC8119::wait_busy_(uint32_t timeout_ms) {
+  // The sequence has already failed: do not block on every remaining step
+  if (this->io_error_) return;
   if (!this->busy_pin_) {
     // No busy pin: fixed wait, in slices so the watchdog keeps being fed
     for (int i = 0; i < 200; i++) { delay(10); App.feed_wdt(); }
@@ -69,7 +71,11 @@ void UC8119::wait_busy_(uint32_t timeout_ms) {
   delay(5);
   uint32_t start = millis();
   while (!this->busy_pin_->digital_read()) {
-    if (millis() - start > timeout_ms) { ESP_LOGW(TAG, "BUSY timeout"); return; }
+    if (millis() - start > timeout_ms) {
+      ESP_LOGW(TAG, "BUSY timeout");
+      this->io_error_ = true;
+      return;
+    }
     delay(10);
     App.feed_wdt();
   }
@@ -79,6 +85,11 @@ void UC8119::wait_busy_(uint32_t timeout_ms) {
 
 void UC8119::save_to_rtc_() {
 #ifdef USE_ESP32
+  // After a failed refresh the panel content is unknown: force a full refresh on wake
+  if (this->redraw_pending_) {
+    rtc_magic = 0;
+    return;
+  }
   memcpy(rtc_framebuffer, this->committed_fb_, FB_DATA_SIZE);
   rtc_update_count = this->update_count_;
   rtc_magic = RTC_MAGIC_VALUE;
@@ -166,38 +177,19 @@ void UC8119::do_full_refresh_() {
   }
 
   this->pof_cmd_();
-  memcpy(this->committed_fb_, this->framebuffer_, FB_DATA_SIZE);
-  this->last_ghost_clear_ms_ = millis();
-  this->ghost_clear_requested_ = false;
-  this->has_old_fb_ = false;
 }
 
 void UC8119::do_partial_refresh_() {
-  ESP_LOGD(TAG, "Partial refresh");
+  ESP_LOGD(TAG, "Partial refresh%s", this->has_old_fb_ ? " with old FB" : "");
   this->send_config_preamble_();
   this->write_register_(REG_PFS, 0x06);
   uint8_t vcom[] = {0x00, 0x87, 0x00};
   this->write_register_(REG_VCOM, vcom, 3);
   this->send_normal_luts_();
+  // After a reset the controller lost its RAM: tell it what is on the panel (0x1C)
+  if (this->has_old_fb_) this->send_framebuffer_with_terminator_(REG_OLDFB, this->committed_fb_);
   this->send_framebuffer_with_terminator_(REG_FB, this->framebuffer_);
   this->write_register_(REG_DRF); this->wait_busy_(); this->pof_cmd_();
-  memcpy(this->committed_fb_, this->framebuffer_, FB_DATA_SIZE);
-}
-
-void UC8119::do_partial_refresh_with_old_fb_(const uint8_t *old_fb) {
-  ESP_LOGI(TAG, "Partial refresh with old FB");
-  this->send_config_preamble_();
-  this->write_register_(REG_PFS, 0x06);
-  uint8_t vcom[] = {0x00, 0x87, 0x00};
-  this->write_register_(REG_VCOM, vcom, 3);
-  this->send_normal_luts_();
-  // Write old FB to 0x1C so the UC8119 knows what was on the display
-  this->send_framebuffer_with_terminator_(REG_OLDFB, old_fb);
-  // Write new FB to 0x18
-  this->send_framebuffer_with_terminator_(REG_FB, this->framebuffer_);
-  this->write_register_(REG_DRF); this->wait_busy_(); this->pof_cmd_();
-  memcpy(this->committed_fb_, this->framebuffer_, FB_DATA_SIZE);
-  this->has_old_fb_ = false;
 }
 
 void UC8119::pof_cmd_() {
@@ -228,8 +220,34 @@ void UC8119::set_framebuffer(const uint8_t *d, uint8_t len) {
 
 // ── Refresh control ─────────────────────────────────────────────
 
-void UC8119::refresh(bool full) {
+bool UC8119::refresh(bool full) {
+  if (!this->initialized_ || !this->powered_) return false;
+  return this->run_refresh_(full);
+}
+
+bool UC8119::run_refresh_(bool full) {
+  // A failed refresh leaves the panel in an unknown state: only a full one repairs it
+  full = full || this->redraw_pending_;
+  this->io_error_ = false;
   if (full) this->do_full_refresh_(); else this->do_partial_refresh_();
+
+  if (this->io_error_) {
+    // Do not pretend the content is on the panel
+    ESP_LOGE(TAG, "Refresh failed (I2C address 0x%02X or BUSY), display not updated", this->address_);
+    this->status_set_warning();
+    this->redraw_pending_ = true;
+    return false;
+  }
+
+  memcpy(this->committed_fb_, this->framebuffer_, FB_DATA_SIZE);
+  this->has_old_fb_ = false;
+  this->redraw_pending_ = false;
+  if (full) {
+    this->last_ghost_clear_ms_ = millis();
+    this->ghost_clear_requested_ = false;
+  }
+  this->status_clear_warning();
+  return true;
 }
 
 bool UC8119::is_dirty() const {
@@ -240,7 +258,6 @@ bool UC8119::commit() {
   if (!this->initialized_ || !this->powered_) return false;
   if (!this->is_dirty() && !this->ghost_clear_requested_) return false;
 
-  this->bus_error_ = false;
   this->update_count_++;
 
   // Ghost-clear decision: time-based (always-on) or count-based (deep sleep)
@@ -254,33 +271,13 @@ bool UC8119::commit() {
       (this->update_count_ % this->full_update_every_) == 0)
     need_gc = true;
 
-  if (need_gc) {
-    this->do_full_refresh_();
-  } else if (this->has_old_fb_) {
-    // First commit after deep sleep wake: use old FB from RTC for diff update
-    this->do_partial_refresh_with_old_fb_(this->committed_fb_);
-  } else {
-    this->do_partial_refresh_();
-  }
-
-  if (this->bus_error_) {
-    // Display did not ACK: do not pretend the content is on the panel.
-    ESP_LOGE(TAG, "I2C write failed, display not updated");
-    this->status_set_warning();
-    // Panel state is unknown after a failed sequence: retry as a full refresh.
-    this->redraw_pending_ = true;
-    this->ghost_clear_requested_ = true;
-    this->bus_error_ = false;
-    return false;
-  }
-  this->redraw_pending_ = false;
-  this->status_clear_warning();
-  return true;
+  return this->run_refresh_(need_gc);
 }
 
 // ── Power management ────────────────────────────────────────────
 
 void UC8119::power_on() {
+  this->io_error_ = false;
   if (this->enable_pin_) {
     this->enable_pin_->digital_write(true);
     delay(5);
@@ -289,6 +286,8 @@ void UC8119::power_on() {
   this->hardware_reset_();
   this->wait_busy_();
   this->powered_ = true;
+  // Reset at runtime: the next partial refresh must send the old FB again
+  if (this->initialized_) this->has_old_fb_ = true;
 }
 
 void UC8119::power_off() {
@@ -333,23 +332,14 @@ void UC8119::setup() {
     // Wake from deep sleep — we know what was on the display.
     // Skip full refresh; first commit() will use partial with old FB.
     this->has_old_fb_ = true;
-    this->clear();
     this->last_ghost_clear_ms_ = millis();
     this->initialized_ = true;
     ESP_LOGI(TAG, "Ready (wake from sleep)");
   } else {
     // First boot or power cycle — no old FB available, must do full refresh.
-    this->clear();
+    // On failure the next commit() retries with a full refresh.
     memset(this->committed_fb_, 0xFF, FB_DATA_SIZE);
-    this->bus_error_ = false;
-    this->do_full_refresh_();
-    if (this->bus_error_) {
-      ESP_LOGE(TAG, "Display did not respond on I2C (address 0x%02X)", this->address_);
-      this->status_set_warning();
-      this->redraw_pending_ = true;  // retry on next commit(), as full refresh
-      this->ghost_clear_requested_ = true;
-      this->bus_error_ = false;
-    }
+    this->run_refresh_(true);
     this->initialized_ = true;
     ESP_LOGI(TAG, "Ready (first boot)");
   }
