@@ -1,0 +1,47 @@
+# Shared by all build configs. Calls the whole public API, so that a changed
+# signature breaks the build.
+esphome:
+  name: uc8119-${target}
+  on_boot:
+    then:
+      - lambda: |-
+          id(epd).clear();
+          id(epd).fill();
+          uint8_t fb[17] = {0};
+          id(epd).set_framebuffer(fb, sizeof(fb));
+          id(epd).set_segment(38, true);
+          if (id(epd).is_ready() && id(epd).is_dirty() && id(epd).get_segment(38))
+            id(epd).commit();
+          id(epd).request_ghost_clear();
+          id(epd).refresh(false);
+          ESP_LOGD("test", "First byte: 0x%02X", id(epd).get_framebuffer()[0]);
+          id(epd).deep_sleep_cmd();
+          id(epd).power_on();
+  on_shutdown:
+    then:
+      - lambda: id(epd).power_off();
+
+logger:
+
+external_components:
+  - source:
+      type: local
+      path: ../../components
+    components: [uc8119]
+
+i2c:
+  sda: ${sda_pin}
+  scl: ${scl_pin}
+
+uc8119:
+  id: epd
+  address: 0x50
+  reset_pin: ${reset_pin}
+  busy_pin: ${busy_pin}
+  enable_pin: ${enable_pin}
+  ghost_clear_interval: 0
+  full_update_every: 360
+
+deep_sleep:
+  run_duration: 30s
+  sleep_duration: 10min

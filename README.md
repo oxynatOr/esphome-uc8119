@@ -288,6 +288,10 @@ Decode: sigrok-cli -P i2c:scl=D1:sda=D3
 The BUSY pin goes LOW immediately after DRF (Display Refresh) command and returns HIGH when the refresh is complete. 
 During RESET and deep sleep, the BUSY pin becomes high-impedance.
 
+## Development
+
+`docker/check.sh` runs the host test and the ESPHome builds in Docker (on Windows from Git Bash); CI runs the same script for every pull request. The host test runs the driver against a simulated display, so it does not replace a test on hardware. Toolchains are cached in the Docker volume `esphome-uc8119-cache`: the first run is slow, later runs are not.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
