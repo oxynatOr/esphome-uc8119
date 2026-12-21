@@ -1,5 +1,5 @@
-# Shared by all build configs. Calls the whole public API, so that a changed
-# signature breaks the build.
+# Shared by all build configs. Uses all actions and calls the whole public API,
+# so that a changed signature breaks the build.
 esphome:
   name: uc8119-${target}
   on_boot:
@@ -17,9 +17,35 @@ esphome:
           ESP_LOGD("test", "First byte: 0x%02X", id(epd).get_framebuffer()[0]);
           id(epd).deep_sleep_cmd();
           id(epd).power_on();
+          id(epd).power_off();
+      - uc8119.power_on:
+      - script.execute:
+          id: draw
+          number: 3
   on_shutdown:
     then:
-      - lambda: id(epd).power_off();
+      - uc8119.power_off: epd
+
+script:
+  - id: draw
+    parameters:
+      number: int
+    then:
+      - uc8119.clear: epd
+      - uc8119.set_segment: # state defaults to true
+          segment: 38
+      - uc8119.set_segment:
+          id: epd
+          segment: !lambda return number;
+          state: !lambda return number > 2;
+      - uc8119.request_ghost_clear:
+      - uc8119.commit:
+      - uc8119.refresh:
+      - uc8119.refresh: epd
+      - uc8119.refresh:
+          full: true
+      - uc8119.refresh:
+          full: !lambda return number > 2;
 
 logger:
 

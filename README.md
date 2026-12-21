@@ -42,33 +42,47 @@ uc8119:
 
 ### Drawing
 
-Everything is controlled from lambdas:
-
 ```yaml
 interval:
   - interval: 1min
     then:
-      - lambda: |-
-          id(epd).clear();
-          id(epd).set_segment(38, true);  // clock colon
-          id(epd).commit();               // refreshes only if something changed
+      - uc8119.clear:
+      - uc8119.set_segment:
+          segment: 38              # clock colon
+      - uc8119.commit:             # refreshes only if something changed
+```
+
+| Action | Description |
+|--------|-------------|
+| `uc8119.set_segment` | Switches one segment: `segment` (0-135) and `state` (default `true`), both templatable |
+| `uc8119.clear` | All segments off |
+| `uc8119.commit` | Shows the drawn content, if it changed |
+| `uc8119.refresh` | Refreshes even if nothing changed. `full` (default `false`, templatable) for a full refresh |
+| `uc8119.request_ghost_clear` | Makes the next `commit` a full refresh |
+| `uc8119.power_on`, `uc8119.power_off` | Switches the display on or off. The content stays visible |
+
+`set_segment` and `clear` only change the framebuffer, nothing is visible until `commit` or `refresh`. For more complex drawing, such as digits, use the same functions in a lambda:
+
+```yaml
+- lambda: |-
+    id(epd).clear();
+    for (uint8_t segment : {23, 35})  // digit 1
+      id(epd).set_segment(segment, true);
+    id(epd).commit();
 ```
 
 ### Deep sleep
 
-Call `power_off()` before sleeping, or `deep_sleep_cmd()` on boards without an enable pin. The next wake then needs only a partial refresh.
+The display is switched off automatically before deep sleep and before a reboot: with `power_off()`, or with `deep_sleep_cmd()` on boards without an enable pin. This happens after all `on_shutdown` automations, so they can still draw. After deep sleep the next update then needs only a partial refresh.
 
 ```yaml
 esphome:
   on_boot:
     then:
-      - lambda: |-
-          id(epd).clear();
-          id(epd).set_segment(38, true);
-          id(epd).commit();
-  on_shutdown:
-    then:
-      - lambda: id(epd).power_off();
+      - uc8119.clear:
+      - uc8119.set_segment:
+          segment: 38
+      - uc8119.commit:
 
 deep_sleep:
   run_duration: 30s
@@ -78,7 +92,7 @@ deep_sleep:
 ### Notes
 
 - The driver talks I2C only. A failed I2C write or a BUSY timeout is logged, the component shows a warning, and `commit()` / `refresh()` return `false`. The sequence stops at the first error. The next call to either one resets the controller and retries with a full refresh; after two failures in a row `commit()` retries at most every 30 s (`refresh()` always tries).
-- The framebuffer is kept across deep sleep only if `power_off()` or `deep_sleep_cmd()` ran before sleeping. After such a wake the framebuffer holds the content that is still visible, so call `clear()` first if you redraw everything. After a failed refresh, or after a software reset (OTA, watchdog, restart), the content of the panel is unknown, so the first update is a full refresh.
+- The framebuffer is kept across deep sleep. After a wake the framebuffer holds the content that is still visible, so call `clear()` first if you redraw everything. After a failed refresh, or after a software reset (OTA, watchdog, restart), the content of the panel is unknown, so the first update is a full refresh.
 - Ghost clears run only as part of a `commit()`. If the content never changes, call `request_ghost_clear()` before `commit()` to force one.
 - After `power_off()` `commit()` and `refresh()` do nothing until `power_on()` (or a reboot).
 - The driver is set up before `on_boot` runs at its default priority, so `on_boot` lambdas can draw and `commit()`.

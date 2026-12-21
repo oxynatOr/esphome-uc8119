@@ -1,7 +1,10 @@
+import inspect
+
+from esphome import automation
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import i2c
-from esphome.const import CONF_ID, CONF_RESET_PIN
+from esphome.const import CONF_ID, CONF_RESET_PIN, CONF_STATE
 from esphome import pins
 
 DEPENDENCIES = ["i2c"]
@@ -11,6 +14,10 @@ CONF_BUSY_PIN = "busy_pin"
 CONF_ENABLE_PIN = "enable_pin"
 CONF_GHOST_CLEAR_INTERVAL = "ghost_clear_interval"
 CONF_FULL_UPDATE_EVERY = "full_update_every"
+CONF_FULL = "full"
+CONF_SEGMENT = "segment"
+
+SEGMENT_COUNT = 136
 
 def _ghost_clear_interval(value):
     # A plain 0 (= off) has no time unit, which the time validator rejects
@@ -21,6 +28,9 @@ def _ghost_clear_interval(value):
 
 uc8119_ns = cg.esphome_ns.namespace("uc8119")
 UC8119 = uc8119_ns.class_("UC8119", cg.Component, i2c.I2CDevice)
+
+SetSegmentAction = uc8119_ns.class_("SetSegmentAction", automation.Action)
+RefreshAction = uc8119_ns.class_("RefreshAction", automation.Action)
 
 CONFIG_SCHEMA = (
     cv.Schema(
@@ -55,3 +65,71 @@ async def to_code(config):
     if CONF_ENABLE_PIN in config:
         en = await cg.gpio_pin_expression(config[CONF_ENABLE_PIN])
         cg.add(var.set_enable_pin(en))
+
+
+# Newer ESPHome versions want to know that no action continues later (e.g. from
+# loop()); older ones do not have the parameter.
+_ACTION_ARGS = (
+    {"synchronous": True}
+    if "synchronous" in inspect.signature(automation.register_action).parameters
+    else {}
+)
+
+SIMPLE_ACTION_SCHEMA = automation.maybe_simple_id({cv.GenerateID(): cv.use_id(UC8119)})
+
+
+async def _simple_action_to_code(config, action_id, template_arg, args):
+    var = cg.new_Pvariable(action_id, template_arg)
+    await cg.register_parented(var, config[CONF_ID])
+    return var
+
+
+for _name, _class in (
+    ("clear", "ClearAction"),
+    ("commit", "CommitAction"),
+    ("request_ghost_clear", "RequestGhostClearAction"),
+    ("power_on", "PowerOnAction"),
+    ("power_off", "PowerOffAction"),
+):
+    automation.register_action(
+        f"uc8119.{_name}",
+        uc8119_ns.class_(_class, automation.Action),
+        SIMPLE_ACTION_SCHEMA,
+        **_ACTION_ARGS,
+    )(_simple_action_to_code)
+
+
+@automation.register_action(
+    "uc8119.set_segment",
+    SetSegmentAction,
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.use_id(UC8119),
+            cv.Required(CONF_SEGMENT): cv.templatable(cv.int_range(min=0, max=SEGMENT_COUNT - 1)),
+            cv.Optional(CONF_STATE, default=True): cv.templatable(cv.boolean),
+        }
+    ),
+    **_ACTION_ARGS,
+)
+async def set_segment_to_code(config, action_id, template_arg, args):
+    var = await _simple_action_to_code(config, action_id, template_arg, args)
+    cg.add(var.set_segment(await cg.templatable(config[CONF_SEGMENT], args, cg.uint8)))
+    cg.add(var.set_state(await cg.templatable(config[CONF_STATE], args, cg.bool_)))
+    return var
+
+
+@automation.register_action(
+    "uc8119.refresh",
+    RefreshAction,
+    automation.maybe_simple_id(
+        {
+            cv.GenerateID(): cv.use_id(UC8119),
+            cv.Optional(CONF_FULL, default=False): cv.templatable(cv.boolean),
+        }
+    ),
+    **_ACTION_ARGS,
+)
+async def refresh_to_code(config, action_id, template_arg, args):
+    var = await _simple_action_to_code(config, action_id, template_arg, args)
+    cg.add(var.set_full(await cg.templatable(config[CONF_FULL], args, cg.bool_)))
+    return var

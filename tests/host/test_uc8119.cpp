@@ -28,6 +28,8 @@ struct Display {
   int old_fb_writes{0};
   int refreshes{0};
   int resets{0};
+  int sleep_commands{0};
+  int supply_cuts{0};
   int writes_while_busy{0};
   int supply_cuts_while_busy{0};
 
@@ -36,6 +38,7 @@ struct Display {
   void clear_counters() {
     this->old_fb_writes = this->refreshes = this->resets = 0;
     this->writes_while_busy = this->supply_cuts_while_busy = 0;
+    this->sleep_commands = this->supply_cuts = 0;
   }
 };
 static Display sim;
@@ -57,7 +60,9 @@ struct BusyPin : esphome::GPIOPin {
 
 struct EnablePin : esphome::GPIOPin {
   void digital_write(bool value) override {
-    if (!value && sim.busy()) sim.supply_cuts_while_busy++;
+    if (value) return;
+    sim.supply_cuts++;
+    if (sim.busy()) sim.supply_cuts_while_busy++;
   }
   bool digital_read() override { return true; }
 } enable_pin;
@@ -82,6 +87,7 @@ bool i2c::simulated_write(uint8_t reg, const uint8_t *data, size_t len) {
     sim.refreshes++;
     sim.busy_until = sim.now + REFRESH_MS;
   }
+  if (reg == REG_DSLP && len == 1 && data[0] == 0xA5) sim.sleep_commands++;
   if (reg == REG_PON) sim.busy_until = sim.now + 40;
   if (reg == REG_POF) sim.busy_until = sim.now + 10;
   return true;
@@ -107,12 +113,12 @@ static void check(bool ok, const char *what, int line) {
 using Driver = std::unique_ptr<UC8119>;
 
 // Boots a new driver instance. RTC memory is kept, as on a real reset.
-static Driver boot(esp_reset_reason_t reason = ESP_RST_POWERON) {
+static Driver boot(esp_reset_reason_t reason = ESP_RST_POWERON, bool with_enable_pin = true) {
   sim.reset_reason = reason;
   Driver epd(new UC8119());
   epd->set_reset_pin(&reset_pin);
   epd->set_busy_pin(&busy_pin);
-  epd->set_enable_pin(&enable_pin);
+  if (with_enable_pin) epd->set_enable_pin(&enable_pin);
   epd->setup();
   sim.clear_counters();
   return epd;
@@ -322,6 +328,26 @@ static void test_hang_on_wake() {
   CHECK(sim.segment(3));
 }
 
+static void test_automatic_power_down() {
+  for (bool with_enable_pin : {true, false}) {
+    Driver epd = boot(ESP_RST_POWERON, with_enable_pin);
+    epd->set_segment(3, true);
+    CHECK(epd->commit());
+    epd->on_powerdown();
+    CHECK(sim.supply_cuts == (with_enable_pin ? 1 : 0));
+    CHECK(sim.sleep_commands == (with_enable_pin ? 0 : 1));
+    CHECK(sim.writes_while_busy == 0 && sim.supply_cuts_while_busy == 0);
+    epd = boot(ESP_RST_DEEPSLEEP, with_enable_pin);
+    CHECK(epd->get_segment(3));  // content was saved
+
+    // Already switched off by the user, e.g. in on_shutdown
+    epd->power_off();
+    sim.clear_counters();
+    epd->on_powerdown();
+    CHECK(sim.supply_cuts == 0 && sim.sleep_commands == 0);
+  }
+}
+
 static void test_ghost_clear() {
   Driver epd = boot();
   epd->set_ghost_clear_interval(0);
@@ -381,6 +407,7 @@ int main() {
   RUN(test_wake_restores_framebuffer);
   RUN(test_rtc_content_is_rejected);
   RUN(test_hang_on_wake);
+  RUN(test_automatic_power_down);
   RUN(test_ghost_clear);
   RUN(test_millis_overflow);
   printf("%d checks, %d failed\n", checks, failures);

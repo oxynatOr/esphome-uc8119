@@ -40,6 +40,7 @@ class UC8119 : public Component, public i2c::I2CDevice {
 
   void setup() override;
   void dump_config() override;
+  void on_powerdown() override;  // before a reboot or deep sleep, after all on_shutdown automations
   float get_setup_priority() const override { return setup_priority::HARDWARE; }  // ready before on_boot (600)
 
   // Config
@@ -94,12 +95,13 @@ class UC8119 : public Component, public i2c::I2CDevice {
   void power_on();
 
   /// Power off: POF command → enable pin LOW (if configured)
-  /// Call this before ESP32 deep sleep to fully power down the display.
+  /// Called automatically before a reboot or deep sleep if an enable pin is configured.
   /// The content on the panel is saved to RTC memory and restored on the next wake.
   void power_off();
 
   /// Send UC8119 deep sleep command (register 0x07, check code 0xA5)
-  /// Alternative to power_off() for boards WITHOUT enable pin.
+  /// Alternative to power_off() for boards WITHOUT enable pin, where it is called
+  /// automatically before a reboot or deep sleep.
   /// Wake requires hardware reset (power_on() or full reboot).
   void deep_sleep_cmd();
 
