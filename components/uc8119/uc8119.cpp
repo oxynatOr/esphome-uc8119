@@ -413,6 +413,15 @@ void UC8119::setup() {
   }
 }
 
+void UC8119::on_powerdown() {
+  // Both do nothing if the display is already off
+  if (this->enable_pin_) {
+    this->power_off();
+  } else {
+    this->deep_sleep_cmd();
+  }
+}
+
 void UC8119::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "UC8119 EPD Segment Driver:\n"
