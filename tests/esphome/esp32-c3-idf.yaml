@@ -1,0 +1,15 @@
+substitutions:
+  target: esp32-c3-idf
+  sda_pin: GPIO1
+  scl_pin: GPIO3
+  reset_pin: GPIO7
+  busy_pin: GPIO6
+  enable_pin: GPIO10
+
+packages:
+  common: !include common.yaml
+
+esp32:
+  variant: esp32c3
+  framework:
+    type: esp-idf
