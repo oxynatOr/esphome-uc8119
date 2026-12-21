@@ -32,12 +32,12 @@ check() {
            /tmp/test'
       ;;
     esp32-c3-idf | esp32-c3-arduino | esp8266)
-      # The build works on a copy; the build output next to it is reused
-      run "export ESPHOME_ESP_IDF_PREFIX=/cache/idf PLATFORMIO_CORE_DIR=/cache/pio CCACHE_DIR=/cache/idf/ccache
-           mkdir -p /cache/check/$1/tests && cd /cache/check/$1
+      # The build works on a copy; the build output next to it is reused.
+      # The entrypoint of the image puts all toolchains below /cache.
+      run "mkdir -p /cache/check/$1/tests && cd /cache/check/$1
            rm -rf components tests/esphome/*.yaml
            cp -r /work/components . && cp -r /work/tests/esphome tests/
-           esphome compile tests/esphome/$1.yaml"
+           /entrypoint.sh compile tests/esphome/$1.yaml"
       ;;
     *)
       echo "Unknown target: $1" >&2
