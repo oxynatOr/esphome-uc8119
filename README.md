@@ -1,30 +1,14 @@
-<!-- Improved compatibility of back to top link: See: https://github.com/othneildrew/Best-README-Template/pull/73 -->
-<a id="readme-top"></a>
-<!--
-*** Thanks for checking out the Best-README-Template. If you have a suggestion
-*** that would make this better, please fork the repo and create a pull request
-*** or simply open an issue with the tag "enhancement".
-*** Don't forget to give the project a star!
-*** Thanks again! Now go create something AMAZING! :D
--->
-
-
-
-<!-- PROJECT SHIELDS -->
-<!--
-*** I'm using markdown "reference style" links for readability.
-*** Reference links are enclosed in brackets [ ] instead of parentheses ( ).
-*** See the bottom of this document for the declaration of the reference variables
-*** for contributors-url, forks-url, etc. This is an optional, concise syntax you may use.
-*** https://www.markdownguide.org/basic-syntax/#reference-style-links
--->
 [![Contributors][contributors-shield]][contributors-url]
 [![Forks][forks-shield]][forks-url]
 [![Stargazers][stars-shield]][stars-url]
 [![Issues][issues-shield]][issues-url]
 [![project_license][license-shield]][license-url]
-<br />
-<h1 align="center">UC8119 display driver<sup>WIP</sup></h1>
+
+# UC8119 display driver
+
+ESPHome component for e-paper segment displays with a UC8119 controller, reverse-engineered from the Shelly H&T Gen3. It drives the segments only: fonts, digits and layout are up to your configuration (see the [segment mapping](#complete-segment-mapping)).
+
+> **Work in progress:** the register descriptions come from captures, not from a datasheet.
 
 ## Usage
 
@@ -47,10 +31,55 @@ uc8119:
   full_update_every: 360   # 0 disables the count-based ghost clear
 ```
 
-Notes:
+| Option | Default | Description |
+|--------|---------|-------------|
+| `address` | `0x50` | I2C address |
+| `reset_pin` | required | Hardware reset, LOW = reset |
+| `busy_pin` | required | BUSY_N, LOW = busy |
+| `enable_pin` | none | Display supply, driven HIGH = on. Use `inverted: true` if your board switches it with LOW (the capture notes below call it `ENABLE_N`; the polarity is not confirmed) |
+| `ghost_clear_interval` | `30min` | Time after which the next update is a full refresh. Counts only while the ESP is awake |
+| `full_update_every` | `10` | Every n-th `commit()` that updates the display is a full refresh. The count is kept across deep sleep |
+
+### Drawing
+
+Everything is controlled from lambdas:
+
+```yaml
+interval:
+  - interval: 1min
+    then:
+      - lambda: |-
+          id(epd).clear();
+          id(epd).set_segment(38, true);  // clock colon
+          id(epd).commit();               // refreshes only if something changed
+```
+
+### Deep sleep
+
+Call `power_off()` before sleeping, or `deep_sleep_cmd()` on boards without an enable pin. The next wake then needs only a partial refresh.
+
+```yaml
+esphome:
+  on_boot:
+    then:
+      - lambda: |-
+          id(epd).clear();
+          id(epd).set_segment(38, true);
+          id(epd).commit();
+  on_shutdown:
+    then:
+      - lambda: id(epd).power_off();
+
+deep_sleep:
+  run_duration: 30s
+  sleep_duration: 10min
+```
+
+### Notes
 
 - The driver talks I2C only. A failed I2C write or a BUSY timeout is logged, the component shows a warning, and `commit()` / `refresh()` return `false`. The sequence stops at the first error. The next call to either one resets the controller and retries with a full refresh; after two failures in a row `commit()` retries at most every 30 s (`refresh()` always tries).
 - The framebuffer is kept across deep sleep only if `power_off()` or `deep_sleep_cmd()` ran before sleeping. After such a wake the framebuffer holds the content that is still visible, so call `clear()` first if you redraw everything. After a failed refresh, or after a software reset (OTA, watchdog, restart), the content of the panel is unknown, so the first update is a full refresh.
+- Ghost clears run only as part of a `commit()`. If the content never changes, call `request_ghost_clear()` before `commit()` to force one.
 - After `power_off()` `commit()` and `refresh()` do nothing until `power_on()` (or a reboot).
 - The driver is set up before `on_boot` runs at its default priority, so `on_boot` lambdas can draw and `commit()`.
 - A refresh blocks the main loop (about 0.9 s partial, 3.6 s full).
@@ -239,8 +268,7 @@ Mapped by bit-scanning: setting one bit at a time in the framebuffer and photogr
 ### Tools Used
 
 - **Sigrok + PulseView**: Logic analyzer capture and I2C decoding
-- **esp_dump.py**: Custom 4× flash dump with SHA256 verification
-- **esp_bootlog.py**: Timestamped serial boot log recorder
+- Custom scripts for flash dumps and timestamped serial boot logs (not part of this repository)
 
 ### Capture Setup
 
@@ -260,20 +288,10 @@ Decode: sigrok-cli -P i2c:scl=D1:sda=D3
 The BUSY pin goes LOW immediately after DRF (Display Refresh) command and returns HIGH when the refresh is complete. 
 During RESET and deep sleep, the BUSY pin becomes high-impedance.
 
-
-
-<!-- LICENSE -->
 ## License
 
 MIT, see [LICENSE](LICENSE).
 
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
-
-<!-- MARKDOWN LINKS & IMAGES -->
-<!-- https://www.markdownguide.org/basic-syntax/#reference-style-links -->
-[wip-shield]: https://img.shields.io/github/contributors/oxynatOr/esphome-uc8119.svg?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/oxynatOr/esphome-uc8119.svg?style=for-the-badge
 [contributors-url]: https://github.com/oxynatOr/esphome-uc8119/graphs/contributors
 [forks-shield]: https://img.shields.io/github/forks/oxynatOr/esphome-uc8119.svg?style=for-the-badge
@@ -284,19 +302,3 @@ MIT, see [LICENSE](LICENSE).
 [issues-url]: https://github.com/oxynatOr/esphome-uc8119/issues
 [license-shield]: https://img.shields.io/github/license/oxynatOr/esphome-uc8119.svg?style=for-the-badge
 [license-url]: https://github.com/oxynatOr/esphome-uc8119/blob/main/LICENSE
-[Next.js]: https://img.shields.io/badge/next.js-000000?style=for-the-badge&logo=nextdotjs&logoColor=white
-[Next-url]: https://nextjs.org/
-[React.js]: https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB
-[React-url]: https://reactjs.org/
-[Vue.js]: https://img.shields.io/badge/Vue.js-35495E?style=for-the-badge&logo=vuedotjs&logoColor=4FC08D
-[Vue-url]: https://vuejs.org/
-[Angular.io]: https://img.shields.io/badge/Angular-DD0031?style=for-the-badge&logo=angular&logoColor=white
-[Angular-url]: https://angular.io/
-[Svelte.dev]: https://img.shields.io/badge/Svelte-4A4A55?style=for-the-badge&logo=svelte&logoColor=FF3E00
-[Svelte-url]: https://svelte.dev/
-[Laravel.com]: https://img.shields.io/badge/Laravel-FF2D20?style=for-the-badge&logo=laravel&logoColor=white
-[Laravel-url]: https://laravel.com
-[Bootstrap.com]: https://img.shields.io/badge/Bootstrap-563D7C?style=for-the-badge&logo=bootstrap&logoColor=white
-[Bootstrap-url]: https://getbootstrap.com
-[JQuery.com]: https://img.shields.io/badge/jQuery-0769AD?style=for-the-badge&logo=jquery&logoColor=white
-[JQuery-url]: https://jquery.com 
