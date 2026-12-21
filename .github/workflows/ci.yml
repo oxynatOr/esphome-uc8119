@@ -42,8 +42,10 @@ jobs:
         with:
           path: |
             ${{ env.CACHE }}/idf
-            ${{ env.CACHE }}/pio
-          key: esphome-${{ env.ESPHOME_VERSION }}-${{ matrix.target }}
+            ${{ env.CACHE }}/arduino8266
+            ${{ env.CACHE }}/platformio
+          # Caches are never overwritten: raise the number if the paths change
+          key: esphome-v2-${{ env.ESPHOME_VERSION }}-${{ matrix.target }}
       - run: docker/check.sh ${{ matrix.target }}
       - name: Make the cache readable
         if: success()
