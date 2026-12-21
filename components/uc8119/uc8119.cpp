@@ -90,16 +90,21 @@ void UC8119::wait_busy_(uint32_t timeout_ms) {
   }
 }
 
-void UC8119::make_idle_() {
+bool UC8119::make_idle_() {
+  // Already timed out before: do not wait the full time again
+  uint32_t timeout_ms = this->busy_timeout_ ? 100 : 5000;
   this->io_error_ = false;
-  this->wait_busy_();
-  if (this->io_error_) {
-    // Controller hangs: only a hardware reset stops it
-    this->hardware_reset_();
-    this->io_error_ = false;
-    this->wait_busy_(100);
-    this->io_error_ = false;
-  }
+  this->busy_timeout_ = false;
+  this->wait_busy_(timeout_ms);
+  if (!this->io_error_) return true;
+  // Controller hangs: only a hardware reset stops it
+  this->hardware_reset_();
+  this->io_error_ = false;
+  this->busy_timeout_ = false;
+  this->wait_busy_(100);
+  bool idle = !this->io_error_;
+  this->io_error_ = false;
+  return idle;
 }
 
 // ── RTC memory ──────────────────────────────────────────────────
@@ -252,6 +257,15 @@ bool UC8119::refresh(bool full) {
   return this->run_refresh_(full);
 }
 
+void UC8119::record_failure_() {
+  // Do not pretend the content is on the panel
+  ESP_LOGE(TAG, "Refresh failed (I2C address 0x%02X or BUSY), display not updated", this->address_);
+  this->status_set_warning();
+  this->redraw_pending_ = true;
+  if (this->failed_refreshes_ < 2) this->failed_refreshes_++;
+  this->last_failure_ms_ = millis();
+}
+
 bool UC8119::run_refresh_(bool full) {
   // The panel content changes now: a framebuffer saved by an earlier power_off() is stale
   this->invalidate_rtc_();
@@ -267,12 +281,7 @@ bool UC8119::run_refresh_(bool full) {
   if (full) this->do_full_refresh_(); else this->do_partial_refresh_();
 
   if (this->io_error_) {
-    // Do not pretend the content is on the panel
-    ESP_LOGE(TAG, "Refresh failed (I2C address 0x%02X or BUSY), display not updated", this->address_);
-    this->status_set_warning();
-    this->redraw_pending_ = true;
-    if (this->failed_refreshes_ < 2) this->failed_refreshes_++;
-    this->last_failure_ms_ = millis();
+    this->record_failure_();
     // The sequence stopped early: let a running refresh finish, then switch the
     // panel voltages off. After a BUSY timeout the next attempt resets instead.
     if (!this->busy_timeout_) {
@@ -325,6 +334,7 @@ bool UC8119::commit() {
 
 void UC8119::power_on() {
   this->io_error_ = false;
+  this->busy_timeout_ = false;
   if (this->enable_pin_) {
     this->enable_pin_->digital_write(true);
     delay(5);
@@ -336,16 +346,17 @@ void UC8119::power_on() {
   this->failed_refreshes_ = 0;  // power-cycled: the next commit() may retry at once
   // Reset at runtime: the next partial refresh must send the old FB again
   if (this->initialized_) this->has_old_fb_ = true;
+  // Hangs right after the reset: the next commit() starts over with another reset
+  if (this->busy_timeout_) this->record_failure_();
 }
 
 void UC8119::power_off() {
   if (!this->powered_) return;  // already off (e.g. on_ready + on_shutdown both call us)
   // Save framebuffer to RTC memory before power down
   this->save_to_rtc_();
-  // Never cut the supply during a refresh
-  this->make_idle_();
-  // Send power-off command
-  this->pof_cmd_();
+  // Never cut the supply during a refresh. Send the power-off command only if the
+  // controller responds; a dead one would block for another BUSY timeout.
+  if (this->make_idle_()) this->pof_cmd_();
   // Cut power via enable pin (if configured)
   if (this->enable_pin_) {
     this->enable_pin_->digital_write(false);
@@ -359,7 +370,10 @@ void UC8119::deep_sleep_cmd() {
   this->powered_ = false;
   // Save framebuffer to RTC memory before deep sleep
   this->save_to_rtc_();
-  this->make_idle_();
+  if (!this->make_idle_()) {
+    ESP_LOGW(TAG, "Controller not responding, deep sleep cmd not sent");
+    return;
+  }
   // UC8119 software deep sleep — wake requires hardware reset
   this->write_register_(REG_DSLP, 0xA5);
   ESP_LOGD(TAG, "Deep sleep cmd sent");
@@ -392,7 +406,8 @@ void UC8119::setup() {
     // First boot or power cycle — no old FB available, must do full refresh.
     // On failure the next commit() retries with a full refresh.
     memset(this->committed_fb_, 0xFF, FB_DATA_SIZE);
-    this->run_refresh_(true);
+    // If power_on() already timed out, do not wait for a second timeout here.
+    if (!this->redraw_pending_) this->run_refresh_(true);
     this->initialized_ = true;
     ESP_LOGI(TAG, "Ready (first boot)");
   }

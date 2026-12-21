@@ -127,7 +127,7 @@ class UC8119 : public Component, public i2c::I2CDevice {
 
   // Low-level
   void hardware_reset_();
-  void make_idle_();  // waits for BUSY, resets the controller if it hangs
+  bool make_idle_();  // waits for BUSY, resets the controller if it hangs; false if it stays busy
   void wait_busy_(uint32_t timeout_ms = 5000);  // waits for BUSY_N to go HIGH (ready), skipped after an error
   bool write_register_(uint8_t reg);
   bool write_register_(uint8_t reg, uint8_t value);
@@ -135,6 +135,7 @@ class UC8119 : public Component, public i2c::I2CDevice {
   void note_bus_(bool ok);
 
   // Protocol sequences
+  void record_failure_();
   bool run_refresh_(bool full);  // runs a sequence and records the result
   void send_config_preamble_();
   void send_clear_luts_();
