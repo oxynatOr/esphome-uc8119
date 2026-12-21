@@ -74,6 +74,7 @@ class UC8119 : public Component, public i2c::I2CDevice {
   bool refresh(bool full = false);
 
   /// Smart commit: only refreshes if framebuffer changed, handles ghost clear timing
+  /// After two failed refreshes in a row it retries at most every 30 s
   /// Returns true if a refresh was performed successfully
   bool commit();
 
@@ -94,7 +95,7 @@ class UC8119 : public Component, public i2c::I2CDevice {
 
   /// Power off: POF command → enable pin LOW (if configured)
   /// Call this before ESP32 deep sleep to fully power down the display.
-  /// The current framebuffer is saved to RTC memory for partial refresh on next wake.
+  /// The content on the panel is saved to RTC memory and restored on the next wake.
   void power_off();
 
   /// Send UC8119 deep sleep command (register 0x07, check code 0xA5)
@@ -115,6 +116,9 @@ class UC8119 : public Component, public i2c::I2CDevice {
   bool has_old_fb_{false};  // True if old FB restored from RTC memory
   bool powered_{false};     // True while the panel supply is on (after power_on(), before power_off())
   bool io_error_{false};    // I2C write failed or BUSY timed out during the current sequence
+  bool busy_timeout_{false};    // The error was a BUSY timeout (controller may hang)
+  uint8_t failed_refreshes_{0};   // Failures in a row, capped at 2
+  uint32_t last_failure_ms_{0};
   bool redraw_pending_{false};  // Last refresh failed: redraw on next commit() even if not dirty
 
   uint32_t update_count_{0};
@@ -123,6 +127,7 @@ class UC8119 : public Component, public i2c::I2CDevice {
 
   // Low-level
   void hardware_reset_();
+  void make_idle_();  // waits for BUSY, resets the controller if it hangs
   void wait_busy_(uint32_t timeout_ms = 5000);  // waits for BUSY_N to go HIGH (ready), skipped after an error
   bool write_register_(uint8_t reg);
   bool write_register_(uint8_t reg, uint8_t value);
@@ -141,6 +146,7 @@ class UC8119 : public Component, public i2c::I2CDevice {
 
   // RTC memory
   void save_to_rtc_();
+  void invalidate_rtc_();
   bool load_from_rtc_();
 };
 

@@ -29,22 +29,30 @@ static const uint8_t LUT_NORM_BB[]    = {0xA8,0xA8,0x01,0x81,0x00,0x01,0x41,0x00
 static const uint8_t LUT_NORM_3[]     = {0x68,0x68,0x01,0x81,0x00,0x01,0x41,0x00,0x01,0x00,0x00,0x00,0x00,0x00,0x00};
 static const uint8_t LUT_NORM_BD[]    = {0x68,0xA8,0x01,0x81,0x00,0x01,0x81,0x00,0x01,0x00,0x00,0x00,0x00,0x00,0x00};
 
+// After two failures in a row, commit() waits this long before it tries again
+static const uint32_t RETRY_INTERVAL_MS = 30000;
+
 // ── I2C ─────────────────────────────────────────────────────────
+// Once a sequence has failed, all further commands are dropped: a refresh must
+// never be triggered with incomplete settings or while the controller is busy.
 
 void UC8119::note_bus_(bool ok) {
   if (!ok) this->io_error_ = true;
 }
 bool UC8119::write_register_(uint8_t reg) {
+  if (this->io_error_) return false;
   bool ok = this->write(&reg, 1) == i2c::ERROR_OK;
   this->note_bus_(ok);
   return ok;
 }
 bool UC8119::write_register_(uint8_t reg, uint8_t val) {
+  if (this->io_error_) return false;
   bool ok = this->write_byte(reg, val);
   this->note_bus_(ok);
   return ok;
 }
 bool UC8119::write_register_(uint8_t reg, const uint8_t *d, uint8_t len) {
+  if (this->io_error_) return false;
   bool ok = this->write_bytes(reg, d, len);
   this->note_bus_(ok);
   return ok;
@@ -74,6 +82,7 @@ void UC8119::wait_busy_(uint32_t timeout_ms) {
     if (millis() - start > timeout_ms) {
       ESP_LOGW(TAG, "BUSY timeout");
       this->io_error_ = true;
+      this->busy_timeout_ = true;
       return;
     }
     delay(10);
@@ -81,7 +90,25 @@ void UC8119::wait_busy_(uint32_t timeout_ms) {
   }
 }
 
+void UC8119::make_idle_() {
+  this->io_error_ = false;
+  this->wait_busy_();
+  if (this->io_error_) {
+    // Controller hangs: only a hardware reset stops it
+    this->hardware_reset_();
+    this->io_error_ = false;
+    this->wait_busy_(100);
+    this->io_error_ = false;
+  }
+}
+
 // ── RTC memory ──────────────────────────────────────────────────
+
+void UC8119::invalidate_rtc_() {
+#ifdef USE_ESP32
+  rtc_magic = 0;
+#endif
+}
 
 void UC8119::save_to_rtc_() {
 #ifdef USE_ESP32
@@ -147,7 +174,7 @@ void UC8119::send_framebuffer_with_terminator_(uint8_t reg, const uint8_t *fb) {
   uint8_t buf[FB_TOTAL_SIZE];
   memcpy(buf, fb, FB_DATA_SIZE);
   buf[FB_DATA_SIZE] = 0x80;
-  this->note_bus_(this->write_bytes(reg, buf, FB_TOTAL_SIZE));
+  this->write_register_(reg, buf, FB_TOTAL_SIZE);
 }
 
 void UC8119::do_full_refresh_() {
@@ -226,9 +253,17 @@ bool UC8119::refresh(bool full) {
 }
 
 bool UC8119::run_refresh_(bool full) {
-  // A failed refresh leaves the panel in an unknown state: only a full one repairs it
-  full = full || this->redraw_pending_;
+  // The panel content changes now: a framebuffer saved by an earlier power_off() is stale
+  this->invalidate_rtc_();
   this->io_error_ = false;
+  this->busy_timeout_ = false;
+  if (this->redraw_pending_) {
+    // The last refresh failed: controller and panel are in an unknown state, so
+    // start over with a hardware reset and a full refresh
+    full = true;
+    this->hardware_reset_();
+    this->wait_busy_();
+  }
   if (full) this->do_full_refresh_(); else this->do_partial_refresh_();
 
   if (this->io_error_) {
@@ -236,12 +271,22 @@ bool UC8119::run_refresh_(bool full) {
     ESP_LOGE(TAG, "Refresh failed (I2C address 0x%02X or BUSY), display not updated", this->address_);
     this->status_set_warning();
     this->redraw_pending_ = true;
+    if (this->failed_refreshes_ < 2) this->failed_refreshes_++;
+    this->last_failure_ms_ = millis();
+    // The sequence stopped early: let a running refresh finish, then switch the
+    // panel voltages off. After a BUSY timeout the next attempt resets instead.
+    if (!this->busy_timeout_) {
+      this->io_error_ = false;
+      this->wait_busy_();
+      this->pof_cmd_();
+    }
     return false;
   }
 
   memcpy(this->committed_fb_, this->framebuffer_, FB_DATA_SIZE);
   this->has_old_fb_ = false;
   this->redraw_pending_ = false;
+  this->failed_refreshes_ = 0;
   if (full) {
     this->last_ghost_clear_ms_ = millis();
     this->ghost_clear_requested_ = false;
@@ -257,6 +302,8 @@ bool UC8119::is_dirty() const {
 bool UC8119::commit() {
   if (!this->initialized_ || !this->powered_) return false;
   if (!this->is_dirty() && !this->ghost_clear_requested_) return false;
+  // First retry is immediate, then back off: a dead display would block every call
+  if (this->failed_refreshes_ >= 2 && millis() - this->last_failure_ms_ < RETRY_INTERVAL_MS) return false;
 
   this->update_count_++;
 
@@ -286,6 +333,7 @@ void UC8119::power_on() {
   this->hardware_reset_();
   this->wait_busy_();
   this->powered_ = true;
+  this->failed_refreshes_ = 0;  // power-cycled: the next commit() may retry at once
   // Reset at runtime: the next partial refresh must send the old FB again
   if (this->initialized_) this->has_old_fb_ = true;
 }
@@ -294,6 +342,8 @@ void UC8119::power_off() {
   if (!this->powered_) return;  // already off (e.g. on_ready + on_shutdown both call us)
   // Save framebuffer to RTC memory before power down
   this->save_to_rtc_();
+  // Never cut the supply during a refresh
+  this->make_idle_();
   // Send power-off command
   this->pof_cmd_();
   // Cut power via enable pin (if configured)
@@ -309,6 +359,7 @@ void UC8119::deep_sleep_cmd() {
   this->powered_ = false;
   // Save framebuffer to RTC memory before deep sleep
   this->save_to_rtc_();
+  this->make_idle_();
   // UC8119 software deep sleep — wake requires hardware reset
   this->write_register_(REG_DSLP, 0xA5);
   ESP_LOGD(TAG, "Deep sleep cmd sent");
@@ -331,6 +382,8 @@ void UC8119::setup() {
   if (this->load_from_rtc_()) {
     // Wake from deep sleep — we know what was on the display.
     // Skip full refresh; first commit() will use partial with old FB.
+    // Continue drawing on top of the content that is still visible.
+    memcpy(this->framebuffer_, this->committed_fb_, FB_DATA_SIZE);
     this->has_old_fb_ = true;
     this->last_ghost_clear_ms_ = millis();
     this->initialized_ = true;

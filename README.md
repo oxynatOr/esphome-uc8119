@@ -49,8 +49,8 @@ uc8119:
 
 Notes:
 
-- The driver talks I2C only. A failed I2C write or a BUSY timeout is logged, the component shows a warning, and `commit()` / `refresh()` return `false`. The next call to either one retries with a full refresh.
-- The framebuffer is kept across deep sleep only if `power_off()` or `deep_sleep_cmd()` ran before sleeping. After a failed refresh, or after a software reset (OTA, watchdog, restart), the content of the panel is unknown, so the first update is a full refresh.
+- The driver talks I2C only. A failed I2C write or a BUSY timeout is logged, the component shows a warning, and `commit()` / `refresh()` return `false`. The sequence stops at the first error. The next call to either one resets the controller and retries with a full refresh; after two failures in a row `commit()` retries at most every 30 s (`refresh()` always tries).
+- The framebuffer is kept across deep sleep only if `power_off()` or `deep_sleep_cmd()` ran before sleeping. After such a wake the framebuffer holds the content that is still visible, so call `clear()` first if you redraw everything. After a failed refresh, or after a software reset (OTA, watchdog, restart), the content of the panel is unknown, so the first update is a full refresh.
 - After `power_off()` `commit()` and `refresh()` do nothing until `power_on()` (or a reboot).
 - The driver is set up before `on_boot` runs at its default priority, so `on_boot` lambdas can draw and `commit()`.
 - A refresh blocks the main loop (about 0.9 s partial, 3.6 s full).
